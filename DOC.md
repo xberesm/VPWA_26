@@ -1,6 +1,6 @@
 ---
 title: 'VPWAchat – dokumentácia'
-subtitle: 'Webová chatovacia aplikácia, 3. fáza'
+subtitle: 'Webová chatovacia aplikácia, 2. fáza'
 author: [Lukáš Voroš, Matúš Bereš]
 date: '2026-12-05'
 toc-title: Obsah
@@ -26,7 +26,7 @@ Návod na spustenie je v [README.md](README.md).
 
 # Zadanie
 
-Webová aplikácia na textovú komunikáciu v kanáloch (inšpirovaná IRC):
+Progresívna webová aplikácia (PWA) na textovú komunikáciu v kanáloch (inšpirovaná IRC):
 
 - **UC1:** registrácia, prihlásenie a odhlásenie; používateľ má meno, priezvisko, nickName a email.
 - **UC2:** používateľ vidí zoznam kanálov, v ktorých je členom:
@@ -62,7 +62,7 @@ Webová aplikácia na textovú komunikáciu v kanáloch (inšpirovaná IRC):
 
 Aplikácia má tri vrstvy:
 
-- **Frontend:** Quasar 2 (Vue 3, TypeScript), Pinia, socket.io-client. SPA v prehliadači: UI, stav aplikácie (stores), volania REST API, príjem udalostí v reálnom čase, notifikácie.
+- **Frontend:** Quasar 2 (Vue 3, TypeScript), Pinia, socket.io-client. PWA založená na SPA, spustiteľná v prehliadači aj ako nainštalovaná aplikácia: UI, stav aplikácie (stores), volania REST API, príjem udalostí v reálnom čase, notifikácie.
 - **Backend:** AdonisJS 7 (Node.js, TypeScript), Lucid ORM, VineJS, socket.io. REST API (`/api/v1`), autentifikácia tokenom, validácia, biznis pravidlá kanálov, real-time server na rovnakom porte (3333).
 - **Databáza:** PostgreSQL. Trvalé dáta: používatelia, tokeny, kanály, členstvá, správy, označenia, hlasy a bany.
 
@@ -71,6 +71,12 @@ Aplikácia má tri vrstvy:
 - REST (HTTP) slúži na všetky zmeny dát a ich načítanie: login, správy, príkazy, história.
 - WebSocket (socket.io) server používa iba na push udalostí klientom.
 - Klient cez socket posiela iba dočasné, často sa meniace údaje: rozpísaný text (UC11) a zmenu stavu (UC9).
+
+## PWA režim
+
+Frontend využíva PWA režim Quasar CLI s Workbox v režime `GenerateSW`. Manifest v [src-pwa/manifest.json](src-pwa/manifest.json) definuje názov VPWA Chat, ikony, farby a režim `standalone`. Registráciu Service Workera zabezpečuje `src-pwa/register-sw.ts`; samotný `sw.js` vzniká automaticky pri produkčnom zostavení. Workbox cachuje statické súbory aplikácie, takže jej rozhranie je dostupné aj bez sieťového pripojenia. Prihlásenie, načítanie dát zo servera a odosielanie správ naďalej vyžadujú dostupný backend; aplikácia neimplementuje offline front správ.
+
+Vývojový režim: `npx quasar dev -m pwa`. Produkčné zostavenie: `npx quasar build -m pwa`. Výstup `dist/pwa` sa musí poskytovať cez HTTP server (napr. `npx serve -s dist/pwa -l 8080`); mimo localhostu je pre Service Worker potrebné HTTPS. Inštalácia aplikácie a načítanie prihlasovacej obrazovky bez siete boli manuálne overené v Chrome.
 
 ## Komponentový diagram
 
@@ -123,11 +129,11 @@ Integritné obmedzenia a indexy:
 
 Migrácie sú v [backend/database/migrations](backend/database/migrations). Lucid z nich generuje [backend/database/schema.ts](backend/database/schema.ts).
 
-## Zmeny oproti logickému modelu z 2. fázy
+## Zmeny oproti logickému modelu z 1. fázy
 
-Logický model z 2. fázy ([uml/Logicky_Diagram.jpg](uml/Logicky_Diagram.jpg)) mal entity User, Channel, Member, Kick, Banned a Message a väzbu „Je označený“ (User–Message).
+Logický model z 1. fázy ([uml/Logicky_Diagram.jpg](uml/Logicky_Diagram.jpg)) mal entity User, Channel, Member, Kick, Banned a Message a väzbu „Je označený“ (User–Message).
 
-| 2. fáza           | 3. fáza                               | Dôvod                                                       |
+| 1. fáza           | 2. fáza                               | Dôvod                                                       |
 | ----------------- | ------------------------------------- | ----------------------------------------------------------- |
 | Member            | `channel_members` + `invited`         | zvýraznenie pozvánky (UC2)                                  |
 | Kick              | `channel_kick_votes`                  | evidencia hlasujúcich, jeden hlas na člena (UC4)            |
@@ -158,14 +164,17 @@ Rozpísané správy (UC11) a aktuálne pripojenie sa zámerne **neukladajú do D
 | Quasar 2       | frontend          | hotové komponenty (infinite scroll, chat), AppVisibility pre UC8             |
 | Pinia          | frontend          | zdieľaný stav aplikácie                                                      |
 | luxon          | backend           | dátumy v Lucid modeloch                                                      |
+| Workbox        | frontend (PWA)    | generovanie Service Workera a cachovanie statických súborov aplikácie |
 
 ## Ďalšie rozhodnutia
 
-- Autentifikácia Bearer tokenom namiesto session cookie. SPA (port 9000) a API (port 3333) bežia na rôznych originoch. Token sa jednoducho posiela v hlavičke aj pri socket handshake. Ukladá sa do `sessionStorage`, takže v dvoch kartách môžu byť prihlásení dvaja rôzni používatelia, čo je praktické pri testovaní.
-- Zmeny iba cez REST, socket len na push. Validácia a pravidlá kanálov sú na jednom mieste (controllery). Klient po udalosti `channels:changed` alebo `members:changed` dáta znovu načíta cez REST, takže sa nemôže rozísť so stavom DB.
+- Autentifikácia Bearer tokenom namiesto session cookie. Frontend (port 9000) a API (port 3333) bežia na rôznych originoch. Token sa jednoducho posiela v hlavičke aj pri socket handshake. Ukladá sa do `sessionStorage`, takže v dvoch kartách môžu byť prihlásení dvaja rôzni používatelia, čo je praktické pri testovaní.
+- Trvalé zmeny kanálov a správ cez REST, socket na push udalosti, typing a zmenu stavu. Validácia a pravidlá kanálov sú na jednom mieste (controllery). Klient po udalosti `channels:changed` alebo `members:changed` dáta znovu načíta cez REST, čím sa znižuje riziko rozdielu oproti stavu DB.
 - Miestnosť na používateľa (`user:{id}`), nie na kanál. Server pri každej udalosti vie odfiltrovať používateľov v stave offline (UC9). Pri invite, kick alebo odchode netreba synchronizovať členstvo v socket miestnostiach. Cenou je jeden dotaz na členov kanála pri každej udalosti.
 - Stav pripojenia v pamäti servera (`Map` v `services/ws.ts`). Pri viacerých inštanciách backendu by bol potrebný socket.io Redis adapter; pre rozsah projektu stačí jedna inštancia.
 - Keyset stránkovanie histórie (`?beforeId=&limit=20`) namiesto `OFFSET`. Je stabilné aj pri pribúdajúcich správach a využíva index `(channel_id, id)`. Jeden záznam navyše (`limit + 1`) určí `hasMore` bez `COUNT`.
+- Adresa backendu je spoločná pre REST API aj Socket.IO (`src/api/index.ts`, `src/api/socket.ts`). Predvolená hodnota je `http://localhost:3333`; pri inom nasadení ju možno zmeniť premennou `QCLI_SERVER_URL` v koreňovom `.env` podľa `.env.example`. Po zmene treba reštartovať vývojový server alebo znovu zostaviť frontend. Backend musí byť dostupný z klientského zariadenia a musí mať vhodné nastavenie CORS.
+- Pri opätovnom načítaní najnovšej stránky správ sa kontroluje prekrytie identifikátorov s lokálnou históriou. Ak sa stránky neprekrývajú, lokálna história sa obnoví od najnovšej stránky a prevezme sa jej `hasMore`. Staršie správy sa následne načítajú cez infinite scroll. Toto riešenie nevyžaduje automatické stiahnutie celej histórie po dlhom odpojení.
 - Transakcie so zámkom kanála (`forUpdate`) pri správach, `/join`, `/kick`, `/invite`, `/cancel` a `/quit`. Zabraňujú súbehom, napríklad dvom súčasným hlasom pri `/kick`.
 - Mazanie neaktívnych kanálov rieši provider na serveri (každú hodinu, \newline `COALESCE(last_activity_at, created_at) <= NOW() - 30 days`). Členstvá a správy sa zmažú cez `ON DELETE CASCADE` a meno kanála je hneď voľné.
 - Notifikácie používajú Web Notification API. Rozhoduje o nich klient: musí poznať viditeľnosť okna (AppVisibility) a lokálne nastavenie „iba označenia“, ktoré je v `localStorage`.
@@ -267,7 +276,7 @@ Backend v `MessagesController.store` nájde v texte `@nickname`, ponechá iba č
 
 ## UC7: História a infinite scroll
 
-`QInfiniteScroll` (reverse) v [IndexPage.vue](src/pages/IndexPage.vue) pri posune hore volá `messages.loadOlder`. Tá zavolá `GET /channels/:id/messages?beforeId=<najstaršie id>&limit=20`. Odpoveď obsahuje `hasMore`; keď je `false`, scroll sa zastaví. Správy sa zlučujú podľa `id`, takže nevznikajú duplicity ani pri prichádzajúcich správach cez socket.
+`QInfiniteScroll` (reverse) v [IndexPage.vue](src/pages/IndexPage.vue) pri posune hore volá `messages.loadOlder`. Tá zavolá `GET /channels/:id/messages?beforeId=<najstaršie id>&limit=20`. Odpoveď obsahuje `hasMore`; keď je `false`, scroll sa zastaví. Správy sa zlučujú podľa `id`, takže nevznikajú duplicity ani pri prichádzajúcich správach cez socket. Funkcia `loadLatestMessages` pri opätovnom načítaní porovná ID najnovších správ s lokálnou históriou. Ak sa neprekrývajú, obnoví lokálnu históriu a nastaví `hasMore` podľa odpovede servera. Tým sa obnoví stránkovanie aj pri väčšom počte zmeškaných správ; uložené správy v databáze sa nemenia.
 
 ## UC8: Notifikácie
 
@@ -285,7 +294,7 @@ Povolenie prehliadača, nastavenie „iba @mentions“ (`localStorage`) a histó
 - Výber v hlavičke volá `presence.changeStatus`. Ten cez socket pošle `status` s ack a server stav uloží do `users.status` ([services/ws.ts](backend/app/services/ws.ts)).
 - Server drží v pamäti stav pripojených používateľov. Pri zmene, pripojení aj odpojení rozošle `user:status`. Zoznam členov (`GET /channels/:id/members`) vracia aktuálny stav (`ws.statusOf`) a v pravom paneli sa zobrazí farebnou bodkou.
 - DND: správy chodia, notifikácie nie (bod 2 v UC8).
-- Offline: `ws.toUsers` takému používateľovi nič nepošle a UI zablokuje odosielanie. Po prepnutí späť `changeStatus` zavolá `messages.loadChannels()`, ktorá znovu načíta kanály, členov aj najnovšie správy.
+- Offline: `ws.toUsers` takému používateľovi nič nepošle a UI zablokuje odosielanie. Po prepnutí späť `changeStatus` zavolá `messages.loadChannels()`, ktorá znovu načíta kanály, členov aj najnovšie správy. Rovnaké načítanie sa vykoná pri udalosti `reconnect` Socket.IO. Pri neprekrývajúcej sa histórii sa obnoví stránkovanie podľa UC7; staršie správy sú dostupné postupným posunom nahor.
 
 ## UC10: `/list`
 
