@@ -26,6 +26,7 @@
     <div ref="messagesArea" class="messages-area scroll-y q-pa-md">
       <q-infinite-scroll
         v-if="store.activeChannelId !== null"
+        ref="infiniteScroll"
         :key="store.activeChannelId"
         reverse
         @load="onLoad"
@@ -88,7 +89,7 @@
           }}</a>
         </template>
         <span v-if="store.activeTyping.length">
-          {{ store.activeTyping.length === 1 ? 'is' : 'are' }} typing…
+          &nbsp;{{ store.activeTyping.length === 1 ? 'is' : 'are' }} typing…
         </span>
       </div>
 
@@ -170,6 +171,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import type { QInfiniteScroll } from 'quasar';
 
 import { useAuthStore } from '@/stores/auth';
 import { useMessagesStore } from '@/stores/messages';
@@ -181,6 +183,7 @@ const presence = usePresenceStore();
 
 const messageText = ref('');
 const messagesArea = ref<HTMLElement>();
+const infiniteScroll = ref<QInfiniteScroll>();
 const feedback = ref('');
 const feedbackError = ref(false);
 const busy = ref(false);
@@ -206,6 +209,14 @@ async function onLoad(_index: number, done: (stop?: boolean) => void) {
     done(true);
   }
 }
+
+// Historia sa po navrate z offline nacitala odznova - zastaveny scroll znova spustime
+watch(
+  () => store.activeHasMore,
+  (hasMore) => {
+    if (hasMore) infiniteScroll.value?.resume();
+  },
+);
 
 // UC3 a UC4 - Spravy a prikazy
 async function sendMessage() {

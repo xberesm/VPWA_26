@@ -45,6 +45,10 @@ export const useMessagesStore = defineStore('messages', () => {
     activeChannelId.value === null ? [] : (messagesByChannel.value[activeChannelId.value] ?? []),
   );
 
+  const activeHasMore = computed(
+    () => activeChannelId.value !== null && !!hasMoreByChannel.value[activeChannelId.value],
+  );
+
   const activeTyping = computed(() =>
     Object.values(
       activeChannelId.value === null ? {} : (typingByChannel.value[activeChannelId.value] ?? {}),
@@ -78,9 +82,8 @@ export const useMessagesStore = defineStore('messages', () => {
     messagesByChannel.value[channelId] = [...byId.values()].sort((a, b) => a.id - b.id);
   }
 
-  // UC3 - Najnovsie spravy (pri opakovanom nacitani sa zachova historia)
-
-  // UC3 + UC7 + UC9 - Nacitanie a synchronizacia historie sprav
+  // UC3 + UC7 + UC9 - Najnovsie spravy; ak nenadvazuju na nacitane (napr. po offline),
+  // historia sa nacita odznova, aby v nej nebola diera
   async function loadLatestMessages(channelId: number) {
     const page = await getMessagesBackend(requireToken(), channelId);
     const existing = messagesByChannel.value[channelId] ?? [];
@@ -95,7 +98,6 @@ export const useMessagesStore = defineStore('messages', () => {
 
     mergeMessages(channelId, page.data);
   }
-
 
   // UC7 - Starsie spravy pre infinite scroll
   async function loadOlder(channelId: number): Promise<boolean> {
@@ -374,6 +376,7 @@ export const useMessagesStore = defineStore('messages', () => {
     activeChannelId,
     activeChannel,
     activeMessages,
+    activeHasMore,
     activeTyping,
     members,
     start,

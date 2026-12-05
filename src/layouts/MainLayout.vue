@@ -515,7 +515,8 @@ onMounted(async () => {
 async function selectChannel(id: number) {
   try {
     await messages.selectChannel(id);
-    leftDrawerOpen.value = false;
+    // Panel zatvarame iba na mobile, kde prekryva obsah (breakpoint 700 px)
+    if ($q.screen.width < 700) leftDrawerOpen.value = false;
   } catch (error) {
     actionMessage.value = (error as Error).message;
   }
