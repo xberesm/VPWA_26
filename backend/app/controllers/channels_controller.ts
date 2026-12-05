@@ -2,6 +2,7 @@ import Channel from '#models/channel'
 import { createChannelValidator, joinChannelValidator } from '#validators/channel'
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
+import ws from '#services/ws'
 
 export default class ChannelsController {
   // UC2 - Kanaly prihlaseneho pouzivatela
@@ -234,6 +235,10 @@ export default class ChannelsController {
 
     const channel = result.channel
 
+    if (result.status === 'joined') {
+      await ws.toChannel(channel.id, 'members:changed', { channelId: channel.id })
+    }
+
     return {
       message:
         result.status === 'created'
@@ -291,6 +296,7 @@ export default class ChannelsController {
         id: row.id,
         username: row.nickname ?? row.email.split('@')[0],
         isOwner: row.id === channel.ownerId,
+        status: ws.statusOf(row.id),
       })),
     }
   }

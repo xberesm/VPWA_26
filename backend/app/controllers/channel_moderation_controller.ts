@@ -1,7 +1,16 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
+import ws from '#services/ws'
 
 export default class ChannelModerationController {
+  // Dotknuty pouzivatel si obnovi zoznam kanalov, ostatni zoznam clenov
+  private async notify(channelId: number, nickname: string) {
+    const target = await db.from('users').where('nickname', nickname).select('id').first()
+
+    if (target) ws.toUsers([target.id], 'channels:changed', { channelId })
+    await ws.toChannel(channelId, 'members:changed', { channelId })
+  }
+
   // Pomocna funkcia na kontrolu nickname
   private getNickname(value: unknown): string | null {
     if (typeof value !== 'string') {
@@ -120,6 +129,8 @@ export default class ChannelModerationController {
         return response.conflict({ message: 'User is already a member.' })
     }
 
+    await this.notify(channelId, nickname)
+
     return {
       message:
         result === 'unbanned'
@@ -181,6 +192,8 @@ export default class ChannelModerationController {
       case 'not_member':
         return response.notFound({ message: 'User is not in this channel.' })
     }
+
+    await this.notify(channelId, nickname)
 
     return { message: `${nickname} was removed from the channel.` }
   }
@@ -345,6 +358,8 @@ export default class ChannelModerationController {
       case 'not_in_channel':
         return response.notFound({ message: 'User is not in this channel.' })
     }
+
+    await this.notify(channelId, nickname)
 
     if (result.status === 'banned') {
       return {

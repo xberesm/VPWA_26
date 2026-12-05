@@ -1,8 +1,10 @@
 import { defineStore, acceptHMRUpdate } from 'pinia';
 import { computed, ref } from 'vue';
 
-import type { Channel, Member, Message } from '@/api';
+import type { Channel, Member, Message, UserStatus } from '@/api';
 import { useAuthStore } from '@/stores/auth';
+import { usePresenceStore } from '@/stores/presence';
+import { connectSocket, disconnectSocket, getSocket } from '@/api/socket';
 
 import {
   getChannelsBackend,
@@ -13,13 +15,17 @@ import {
   openChannelBackend,
   cancelChannelBackend,
   quitChannelBackend,
-  inviteUserBackend,
-  revokeUserBackend,
-  kickUserBackend,
-  type BackendChannel,
+  moderateUserBackend,
 } from '@/api/channelsApi';
 
 import { getMessagesBackend, sendMessageBackend } from '@/api/messagesApi';
+
+// UC11 - rozpisana sprava ineho clena
+export interface TypingEntry {
+  userId: number;
+  nickname: string;
+  text: string;
+}
 
 export const useMessagesStore = defineStore('messages', () => {
   const auth = useAuthStore();
@@ -29,12 +35,7 @@ export const useMessagesStore = defineStore('messages', () => {
   const messagesByChannel = ref<Record<number, Message[]>>({});
   const hasMoreByChannel = ref<Record<number, boolean>>({});
   const members = ref<Member[]>([]);
-  const currentUserId = ref<number | null>(null);
-
-  // Synchronizacia kazde 3 sekundy
-  const POLLING_INTERVAL = 3000;
-  let pollingTimer: ReturnType<typeof setInterval> | null = null;
-  let pollingRunning = false;
+  const typingByChannel = ref<Record<number, Record<number, TypingEntry>>>({});
 
   const activeChannel = computed(() =>
     channels.value.find((channel) => channel.id === activeChannelId.value),
@@ -42,6 +43,12 @@ export const useMessagesStore = defineStore('messages', () => {
 
   const activeMessages = computed(() =>
     activeChannelId.value === null ? [] : (messagesByChannel.value[activeChannelId.value] ?? []),
+  );
+
+  const activeTyping = computed(() =>
+    Object.values(
+      activeChannelId.value === null ? {} : (typingByChannel.value[activeChannelId.value] ?? {}),
+    ),
   );
 
   function requireToken(): string {
@@ -52,34 +59,37 @@ export const useMessagesStore = defineStore('messages', () => {
     return auth.token;
   }
 
-  function mapChannel(channel: BackendChannel, isMember = true): Channel {
-    const userId = auth.user?.id;
+  function requireActive(): number {
+    if (activeChannelId.value === null) {
+      throw new Error('Select a channel first.');
+    }
 
-    return {
-      id: channel.id,
-      name: channel.name,
-      description: channel.description,
-      private: channel.isPrivate,
-      invited: channel.invited,
-      ownerId: channel.ownerId,
-      memberIds: isMember && userId !== undefined ? [userId] : [],
-      invitedUserIds: isMember && channel.invited && userId !== undefined ? [userId] : [],
-      bannedUserIds: [],
-      kickVotes: [],
-      createdAt: '',
-      lastActivityAt: channel.lastActivityAt ?? '',
-    };
+    return activeChannelId.value;
   }
 
-  // UC3 - Najnovsich 20 sprav
+  // Prida spravy bez duplicit, zoradene podla id
+  function mergeMessages(channelId: number, incoming: Message[]) {
+    const byId = new Map<number, Message>();
+
+    for (const message of [...(messagesByChannel.value[channelId] ?? []), ...incoming]) {
+      byId.set(message.id, message);
+    }
+
+    messagesByChannel.value[channelId] = [...byId.values()].sort((a, b) => a.id - b.id);
+  }
+
+  // UC3 - Najnovsie spravy (pri opakovanom nacitani sa zachova historia)
   async function loadLatestMessages(channelId: number) {
     const page = await getMessagesBackend(requireToken(), channelId);
 
-    messagesByChannel.value[channelId] = page.data;
-    hasMoreByChannel.value[channelId] = page.hasMore;
+    if (messagesByChannel.value[channelId] === undefined) {
+      hasMoreByChannel.value[channelId] = page.hasMore;
+    }
+
+    mergeMessages(channelId, page.data);
   }
 
-  // UC7 - Starsie spravy
+  // UC7 - Starsie spravy pre infinite scroll
   async function loadOlder(channelId: number): Promise<boolean> {
     const existing = messagesByChannel.value[channelId];
 
@@ -88,33 +98,22 @@ export const useMessagesStore = defineStore('messages', () => {
       return !hasMoreByChannel.value[channelId];
     }
 
-    if (!hasMoreByChannel.value[channelId]) {
-      return true;
-    }
-
     const oldestMessage = existing[0];
 
-    if (!oldestMessage) {
+    if (!hasMoreByChannel.value[channelId] || !oldestMessage) {
       return true;
     }
 
     const page = await getMessagesBackend(requireToken(), channelId, oldestMessage.id);
 
-    const existingIds = new Set(existing.map((message) => message.id));
-
-    const olderMessages = page.data.filter((message) => !existingIds.has(message.id));
-
-    messagesByChannel.value[channelId] = [...olderMessages, ...existing];
-
+    mergeMessages(channelId, page.data);
     hasMoreByChannel.value[channelId] = page.hasMore;
 
     return !page.hasMore;
   }
 
   // UC3 + UC6 - Posielanie sprav
-  async function send(channelId: number, author: string, text: string): Promise<void> {
-    void author;
-
+  async function send(channelId: number, text: string): Promise<void> {
     const trimmedText = text.trim();
 
     if (!trimmedText) {
@@ -123,249 +122,143 @@ export const useMessagesStore = defineStore('messages', () => {
 
     const message = await sendMessageBackend(requireToken(), channelId, trimmedText);
 
-    const existing = messagesByChannel.value[channelId];
-
-    if (existing === undefined) {
-      await loadLatestMessages(channelId);
-      return;
-    }
-
-    if (!existing.some((item) => item.id === message.id)) {
-      messagesByChannel.value[channelId] = [...existing, message];
-    }
+    mergeMessages(channelId, [message]);
   }
 
-  // UC2 - Nacitanie mojich kanalov
-  async function loadChannels(userId: number) {
-    const backendChannels = await getChannelsBackend(requireToken());
-
-    if (currentUserId.value !== userId) {
-      activeChannelId.value = null;
-      messagesByChannel.value = {};
-      hasMoreByChannel.value = {};
-      members.value = [];
-    }
-
-    currentUserId.value = userId;
-
-    channels.value = backendChannels.map((channel) => mapChannel(channel));
+  // UC2 - Nacitanie mojich kanalov (aj po navrate do stavu online)
+  async function loadChannels() {
+    channels.value = await getChannelsBackend(requireToken());
 
     const allowedIds = new Set(channels.value.map((channel) => channel.id));
 
+    // Odstranime kanaly, z ktorych sme odisli, boli sme vyhodeni, alebo zanikli
     for (const key of Object.keys(messagesByChannel.value)) {
-      const channelId = Number(key);
-
-      if (!allowedIds.has(channelId)) {
-        delete messagesByChannel.value[channelId];
-        delete hasMoreByChannel.value[channelId];
+      if (!allowedIds.has(Number(key))) {
+        delete messagesByChannel.value[Number(key)];
+        delete hasMoreByChannel.value[Number(key)];
       }
     }
 
-    if (!channels.value.some((channel) => channel.id === activeChannelId.value)) {
+    if (activeChannelId.value === null || !allowedIds.has(activeChannelId.value)) {
       activeChannelId.value = channels.value[0]?.id ?? null;
     }
 
     if (activeChannelId.value !== null) {
-      await loadMembers();
-      await loadLatestMessages(activeChannelId.value);
+      await Promise.all([loadMembers(), loadLatestMessages(activeChannelId.value)]);
     } else {
       members.value = [];
     }
-
-    // Automaticka synchronizacia sa spusti iba raz
-    startPolling();
   }
 
-  // UC2 - Clenovia aktivneho kanala
+  // UC10 - Clenovia aktivneho kanala
   async function loadMembers() {
-    if (activeChannelId.value === null) {
-      members.value = [];
-      return;
-    }
-
-    members.value = await getChannelMembersBackend(requireToken(), activeChannelId.value);
+    members.value =
+      activeChannelId.value === null
+        ? []
+        : await getChannelMembersBackend(requireToken(), activeChannelId.value);
   }
 
-  // UC2 - Otvorenie kanala
+  // UC2 - Otvorenie kanala (zrusi zvyraznenie pozvanky)
   async function selectChannel(channelId: number) {
-    if (!channels.value.some((c) => c.id === channelId)) {
+    const channel = channels.value.find((c) => c.id === channelId);
+
+    if (!channel) {
       throw new Error('Channel is not in your channel list.');
     }
 
-    await openChannelBackend(requireToken(), channelId);
+    if (channel.invited) {
+      await openChannelBackend(requireToken(), channelId);
+      channel.invited = false;
+    }
 
-    activeChannelId.value = channelId;
-
-    if (currentUserId.value !== null) {
-      await loadChannels(currentUserId.value);
+    if (activeChannelId.value !== channelId) {
+      sendTyping('');
+      activeChannelId.value = channelId;
+      await Promise.all([loadMembers(), loadLatestMessages(channelId)]);
     }
   }
 
-  // UC2 - Vytvorenie kanala
-  async function createChannel(
-    name: string,
-    description: string,
-    isPrivate: boolean,
-    ownerId: number,
-  ) {
-    if (auth.user?.id !== ownerId) {
-      throw new Error('Invalid user.');
-    }
-
+  // UC2 - Vytvorenie kanala cez UI
+  async function createChannel(name: string, description: string, isPrivate: boolean) {
     const channel = await createChannelBackend(requireToken(), {
       name: name.trim().replace(/^#/, '').toLowerCase(),
       description,
       isPrivate,
     });
 
-    await loadChannels(ownerId);
+    await loadChannels();
     await selectChannel(channel.id);
-
-    return mapChannel(channel);
   }
 
   // UC2 - Verejne kanaly
-  async function getPublicChannels(userId: number): Promise<Channel[]> {
-    if (auth.user?.id !== userId) {
-      throw new Error('Invalid user.');
-    }
-
-    const publicChannels = await getPublicChannelsBackend(requireToken());
-
-    return publicChannels.map((channel) => mapChannel(channel, false));
+  function getPublicChannels(): Promise<Channel[]> {
+    return getPublicChannelsBackend(requireToken());
   }
 
-  async function refreshAfterDeparture(channelId: number, userId: number) {
-    delete messagesByChannel.value[channelId];
-    delete hasMoreByChannel.value[channelId];
+  // UC11 - odoslanie rozpisaneho textu ostatnym clenom
+  let lastTyping: { channelId: number; text: string } | null = null;
 
-    if (activeChannelId.value === channelId) {
-      activeChannelId.value = null;
-      members.value = [];
-    }
+  function sendTyping(text: string) {
+    const channelId = text ? activeChannelId.value : (lastTyping?.channelId ?? null);
 
-    await loadChannels(userId);
+    if (channelId === null || (!text && !lastTyping?.text)) return;
+    if (lastTyping?.channelId === channelId && lastTyping.text === text) return;
+
+    lastTyping = { channelId, text };
+    getSocket()?.emit('typing', { channelId, text });
   }
 
-  // NOVINKA - automaticke nacitanie zmien
-  async function pollChanges() {
-    if (
-      pollingRunning ||
-      currentUserId.value === null ||
-      !auth.token ||
-      auth.user?.id !== currentUserId.value
-    ) {
-      return;
-    }
+  // UC2, UC3, UC8, UC9, UC11 - real-time udalosti zo servera
+  async function start() {
+    const socket = connectSocket(requireToken());
+    const presence = usePresenceStore();
 
-    pollingRunning = true;
+    socket.on('message:new', (payload: { channelName: string; message: Message }) => {
+      const { message } = payload;
 
-    const token = auth.token;
-    const userId = currentUserId.value;
-
-    try {
-      // Nacitame aktualny zoznam kanalov.
-      // Takto pribudnu aj nove pozvanky.
-      const remoteChannels = await getChannelsBackend(token);
-
-      if (auth.token !== token || currentUserId.value !== userId) {
-        return;
+      if (messagesByChannel.value[message.channelId] !== undefined) {
+        mergeMessages(message.channelId, [message]);
       }
 
-      channels.value = remoteChannels.map((channel) => mapChannel(channel));
+      // Odoslana sprava ukonci pisanie autora
+      const typing = typingByChannel.value[message.channelId];
+      const author = Object.values(typing ?? {}).find((t) => t.nickname === message.author);
+      if (typing && author) delete typing[author.userId];
 
-      const allowedIds = new Set(channels.value.map((channel) => channel.id));
+      presence.notify(payload.channelName, message);
+    });
 
-      // Odstranime chaty, z ktorych nas vyhodili
-      // alebo ktore prestali existovat.
-      for (const key of Object.keys(messagesByChannel.value)) {
-        const channelId = Number(key);
+    socket.on('channels:changed', () => void loadChannels().catch(() => undefined));
 
-        if (!allowedIds.has(channelId)) {
-          delete messagesByChannel.value[channelId];
-          delete hasMoreByChannel.value[channelId];
-        }
-      }
+    socket.on('members:changed', ({ channelId }: { channelId: number }) => {
+      if (channelId === activeChannelId.value) void loadMembers().catch(() => undefined);
+    });
 
-      if (activeChannelId.value !== null && !allowedIds.has(activeChannelId.value)) {
-        activeChannelId.value = channels.value[0]?.id ?? null;
-      }
+    socket.on(
+      'typing',
+      ({ channelId, userId, nickname, text }: TypingEntry & { channelId: number }) => {
+        if (userId === auth.user?.id) return;
 
-      const channelId = activeChannelId.value;
+        const typing = (typingByChannel.value[channelId] ??= {});
 
-      if (channelId === null) {
-        members.value = [];
-        return;
-      }
+        if (text) typing[userId] = { userId, nickname, text };
+        else delete typing[userId];
+      },
+    );
 
-      // Nacitame clenov aj posledne spravy
-      const [remoteMembers, latestPage] = await Promise.all([
-        getChannelMembersBackend(token, channelId),
-        getMessagesBackend(token, channelId),
-      ]);
+    socket.on('user:status', ({ userId, status }: { userId: number; status: UserStatus }) => {
+      const member = members.value.find((m) => m.id === userId);
+      if (member) member.status = status;
+    });
 
-      if (
-        auth.token !== token ||
-        currentUserId.value !== userId ||
-        activeChannelId.value !== channelId
-      ) {
-        return;
-      }
+    // Po vypadku spojenia dotiahneme zmeny
+    socket.io.on('reconnect', () => void loadChannels().catch(() => undefined));
 
-      members.value = remoteMembers;
-
-      // Zachovame starsie nacitane spravy.
-      // Pridame len nove, bez duplicit.
-      const previous = messagesByChannel.value[channelId];
-      const existing = previous ?? [];
-
-      const byId = new Map<number, Message>();
-
-      for (const message of existing) {
-        byId.set(message.id, message);
-      }
-
-      for (const message of latestPage.data) {
-        byId.set(message.id, message);
-      }
-
-      messagesByChannel.value[channelId] = [...byId.values()].sort((a, b) => a.id - b.id);
-
-      if (previous === undefined) {
-        hasMoreByChannel.value[channelId] = latestPage.hasMore;
-      }
-    } catch {
-      // Docasny problem so sietou nesmie
-      // zablokovat pouzivatelske rozhranie.
-      // Dalsia kontrola sa pokusi znovu.
-    } finally {
-      pollingRunning = false;
-    }
+    await loadChannels();
   }
 
-  function startPolling() {
-    if (pollingTimer !== null) {
-      return;
-    }
-
-    pollingTimer = setInterval(() => {
-      void pollChanges();
-    }, POLLING_INTERVAL);
-  }
-
-  function stopPolling() {
-    if (pollingTimer !== null) {
-      clearInterval(pollingTimer);
-      pollingTimer = null;
-    }
-  }
-
-  // UC4 - IRC prikazy
-  async function runCommand(input: string, userId: number): Promise<string> {
-    if (auth.user?.id !== userId) {
-      throw new Error('Invalid user.');
-    }
-
+  // UC4 - IRC prikazy z prikazoveho riadku
+  async function runCommand(input: string): Promise<string> {
     const args = input.trim().split(/\s+/);
     const command = args[0]?.toLowerCase();
     const parameter = args[1];
@@ -376,14 +269,12 @@ export const useMessagesStore = defineStore('messages', () => {
           throw new Error('Usage: /join channelName [private]');
         }
 
-        const name = parameter.replace(/^#/, '').toLowerCase();
-
         const result = await joinChannelBackend(requireToken(), {
-          name,
+          name: parameter.replace(/^#/, '').toLowerCase(),
           isPrivate: args[2]?.toLowerCase() === 'private',
         });
 
-        await loadChannels(userId);
+        await loadChannels();
         await selectChannel(result.data.id);
 
         return result.message;
@@ -394,10 +285,7 @@ export const useMessagesStore = defineStore('messages', () => {
           throw new Error('Usage: /list');
         }
 
-        if (activeChannelId.value === null) {
-          throw new Error('Select a channel first.');
-        }
-
+        requireActive();
         await loadMembers();
 
         return `Members: ${members.value
@@ -405,30 +293,19 @@ export const useMessagesStore = defineStore('messages', () => {
           .join(', ')}`;
       }
 
-      case '/cancel': {
-        if (args.length !== 1 || activeChannelId.value === null) {
-          throw new Error('Select a channel first. Usage: /cancel');
-        }
-
-        const channelId = activeChannelId.value;
-
-        const result = await cancelChannelBackend(requireToken(), channelId);
-
-        await refreshAfterDeparture(channelId, userId);
-
-        return result.message;
-      }
-
+      case '/cancel':
       case '/quit': {
-        if (args.length !== 1 || activeChannelId.value === null) {
-          throw new Error('Select a channel first. Usage: /quit');
+        if (args.length !== 1) {
+          throw new Error(`Usage: ${command}`);
         }
 
-        const channelId = activeChannelId.value;
+        const channelId = requireActive();
+        const result =
+          command === '/cancel'
+            ? await cancelChannelBackend(requireToken(), channelId)
+            : await quitChannelBackend(requireToken(), channelId);
 
-        const result = await quitChannelBackend(requireToken(), channelId);
-
-        await refreshAfterDeparture(channelId, userId);
+        await loadChannels();
 
         return result.message;
       }
@@ -440,28 +317,18 @@ export const useMessagesStore = defineStore('messages', () => {
           throw new Error(`Usage: ${command} nickname`);
         }
 
-        if (activeChannelId.value === null) {
-          throw new Error('Select a channel first.');
-        }
-
         const nickname = parameter.replace(/^@/, '').toLowerCase();
 
         if (!/^[a-z0-9_]{3,50}$/.test(nickname)) {
           throw new Error('Invalid nickname.');
         }
 
-        const token = requireToken();
-        const channelId = activeChannelId.value;
-
-        let result;
-
-        if (command === '/invite') {
-          result = await inviteUserBackend(token, channelId, nickname);
-        } else if (command === '/revoke') {
-          result = await revokeUserBackend(token, channelId, nickname);
-        } else {
-          result = await kickUserBackend(token, channelId, nickname);
-        }
+        const result = await moderateUserBackend(
+          requireToken(),
+          requireActive(),
+          command.slice(1) as 'invite' | 'revoke' | 'kick',
+          nickname,
+        );
 
         await loadMembers();
 
@@ -483,14 +350,15 @@ export const useMessagesStore = defineStore('messages', () => {
 
   // Vycistenie po odhlaseni
   function reset() {
-    stopPolling();
+    disconnectSocket();
+    lastTyping = null;
 
-    currentUserId.value = null;
     activeChannelId.value = null;
     channels.value = [];
     members.value = [];
     messagesByChannel.value = {};
     hasMoreByChannel.value = {};
+    typingByChannel.value = {};
   }
 
   return {
@@ -498,12 +366,15 @@ export const useMessagesStore = defineStore('messages', () => {
     activeChannelId,
     activeChannel,
     activeMessages,
+    activeTyping,
     members,
+    start,
     loadChannels,
     loadMembers,
     selectChannel,
     loadOlder,
     send,
+    sendTyping,
     createChannel,
     runCommand,
     getPublicChannels,

@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
+import ws from '#services/ws'
 
 export default class ChannelDeparturesController {
   // UC5 - /cancel
@@ -14,6 +15,8 @@ export default class ChannelDeparturesController {
         message: 'Invalid channel ID.',
       })
     }
+
+    const memberIds = await ws.memberIds(channelId)
 
     const result = await db.transaction(async (trx) => {
       const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
@@ -61,6 +64,14 @@ export default class ChannelDeparturesController {
       })
     }
 
+    // UC2 - zrusenie kanala odstrani kanal vsetkym clenom
+    if (result === 'deleted') {
+      ws.toUsers(memberIds, 'channels:changed', { channelId })
+    } else {
+      ws.toUsers([user.id], 'channels:changed', { channelId })
+      await ws.toChannel(channelId, 'members:changed', { channelId })
+    }
+
     return {
       message:
         result === 'deleted'
@@ -81,6 +92,8 @@ export default class ChannelDeparturesController {
         message: 'Invalid channel ID.',
       })
     }
+
+    const memberIds = await ws.memberIds(channelId)
 
     const result = await db.transaction(async (trx) => {
       const channel = await trx.from('channels').where('id', channelId).forUpdate().first()
@@ -109,6 +122,8 @@ export default class ChannelDeparturesController {
         message: 'Only the channel owner can delete it.',
       })
     }
+
+    ws.toUsers(memberIds, 'channels:changed', { channelId })
 
     return {
       message: 'Channel deleted successfully.',

@@ -16,18 +16,6 @@
       </div>
 
       <div class="row items-center q-gutter-sm">
-        <!-- UC11 zostava dostupne ako jasne oznacene demo -->
-        <q-btn
-          v-if="canShowTyping"
-          outline
-          dense
-          no-caps
-          color="grey-7"
-          icon="edit"
-          label="Typing demo"
-          @click="openTypingDemo"
-        />
-
         <q-btn flat round icon="info" :disable="!store.activeChannel" @click="infoDialog = true" />
       </div>
     </div>
@@ -53,7 +41,7 @@
           :key="message.id"
           class="q-pa-xs rounded-borders"
           :class="{
-            'mentioned-message': isMentioned(message.text),
+            'mentioned-message': auth.user && message.mentionedUserIds.includes(auth.user.id),
           }"
         >
           <q-chat-message
@@ -91,6 +79,19 @@
         </template>
       </q-banner>
 
+      <!-- UC11 - kto prave pise; klik na nickname zobrazi rozpisany text -->
+      <div class="typing-bar text-caption text-grey-7 q-px-xs">
+        <template v-for="(entry, index) in store.activeTyping" :key="entry.userId">
+          <span v-if="index > 0">, </span>
+          <a href="#" class="text-primary" @click.prevent="previewUserId = entry.userId">{{
+            entry.nickname
+          }}</a>
+        </template>
+        <span v-if="store.activeTyping.length">
+          {{ store.activeTyping.length === 1 ? 'is' : 'are' }} typing…
+        </span>
+      </div>
+
       <q-input
         v-model="messageText"
         outlined
@@ -113,35 +114,24 @@
       </q-input>
     </div>
 
-    <!-- UC11: iba explicitne spustena simulacia -->
-    <q-dialog v-model="typingDialog">
+    <!-- UC11: rozpisana sprava v realnom case -->
+    <q-dialog v-model="previewOpen">
       <q-card style="width: 500px; max-width: 95vw">
-        <q-card-section>
-          <div class="text-h6">Typing preview – {{ typingMember?.username }}</div>
-
-          <div class="text-caption text-grey-7 q-mt-sm">
-            Demo for UC11. This is a simulated typing preview, not a real message from another user.
-          </div>
-        </q-card-section>
+        <q-card-section class="text-h6"> {{ previewNickname }} is typing… </q-card-section>
 
         <q-separator />
 
         <q-card-section>
           <div class="live-draft q-pa-md rounded-borders">
-            <span>{{ liveDraft }}</span>
-            <span class="typing-cursor">▍</span>
+            <template v-if="previewEntry">
+              <span>{{ previewEntry.text }}</span>
+              <span class="typing-cursor">▍</span>
+            </template>
+            <span v-else class="text-grey-6">Stopped typing.</span>
           </div>
         </q-card-section>
 
         <q-card-actions align="right">
-          <q-btn
-            flat
-            color="primary"
-            icon="replay"
-            label="Replay demo"
-            @click="startTypingSimulation"
-          />
-
           <q-btn flat label="Close" v-close-popup />
         </q-card-actions>
       </q-card>
@@ -159,7 +149,7 @@
 
           <div class="q-mt-sm">
             Type:
-            {{ store.activeChannel?.private ? 'Private' : 'Public' }}
+            {{ store.activeChannel?.isPrivate ? 'Private' : 'Public' }}
           </div>
 
           <div>Members: {{ store.members.length }}</div>
@@ -202,13 +192,6 @@ const formatTime = (iso: string) =>
     minute: '2-digit',
   });
 
-// UC6 - Zvyraznenie @nickname
-const isMentioned = (text: string) =>
-  !!auth.user &&
-  new RegExp(`@${auth.user.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(
-    text,
-  );
-
 // UC7 - Historia / infinite scroll
 async function onLoad(_index: number, done: (stop?: boolean) => void) {
   if (store.activeChannelId === null) {
@@ -238,7 +221,7 @@ async function sendMessage() {
 
   try {
     if (text.startsWith('/')) {
-      feedback.value = await store.runCommand(text, auth.user.id);
+      feedback.value = await store.runCommand(text);
     } else {
       if (presence.status === 'offline') {
         throw new Error('Switch to Online before sending messages.');
@@ -248,13 +231,8 @@ async function sendMessage() {
         throw new Error('Join a channel first. Type /join channelName.');
       }
 
-      await store.send(store.activeChannelId, auth.user.username, text);
-
-      await nextTick();
-
-      messagesArea.value?.scrollTo({
-        top: messagesArea.value.scrollHeight,
-      });
+      await store.send(store.activeChannelId, text);
+      await scrollToBottom();
     }
 
     messageText.value = '';
@@ -267,71 +245,46 @@ async function sendMessage() {
   }
 }
 
-// UC11 - Samostatna demonstracia pisania
-const typingMember = computed(() => store.members.find((member) => member.id !== auth.user?.id));
-
-const canShowTyping = computed(() => store.activeChannelId !== null && !!typingMember.value);
-
-const typingDialog = ref(false);
-const liveDraft = ref('');
-
-const typingSample = 'Testing the live typing preview for VPWA Chat.';
-
-let typingTimer: ReturnType<typeof setInterval> | null = null;
-
-function stopTypingSimulation() {
-  if (typingTimer !== null) {
-    clearInterval(typingTimer);
-    typingTimer = null;
-  }
+async function scrollToBottom() {
+  await nextTick();
+  messagesArea.value?.scrollTo({ top: messagesArea.value.scrollHeight });
 }
 
-function startTypingSimulation() {
-  stopTypingSimulation();
+// Nova sprava od inych - posunieme sa dole, ak je pouzivatel na konci zoznamu
+watch(
+  () => store.activeMessages.at(-1)?.id,
+  () => {
+    const area = messagesArea.value;
+    if (area && area.scrollHeight - area.scrollTop - area.clientHeight < 150) void scrollToBottom();
+  },
+);
 
-  liveDraft.value = '';
+// UC11 - kazda zmena rozpisaneho textu sa posiela ostatnym clenom (prikazy nie)
+watch(messageText, (text) => store.sendTyping(text.startsWith('/') ? '' : text));
+onBeforeUnmount(() => store.sendTyping(''));
 
-  if (!typingDialog.value) {
-    return;
-  }
+const previewUserId = ref<number | null>(null);
+const previewNickname = ref('');
 
-  let index = 0;
+const previewEntry = computed(() =>
+  store.activeTyping.find((entry) => entry.userId === previewUserId.value),
+);
 
-  typingTimer = setInterval(() => {
-    if (index >= typingSample.length) {
-      stopTypingSimulation();
-      return;
-    }
+const previewOpen = computed({
+  get: () => previewUserId.value !== null,
+  set: (open: boolean) => {
+    if (!open) previewUserId.value = null;
+  },
+});
 
-    index += 1;
-    liveDraft.value = typingSample.slice(0, index);
-  }, 120);
-}
-
-function openTypingDemo() {
-  if (!canShowTyping.value) {
-    return;
-  }
-
-  typingDialog.value = true;
-  startTypingSimulation();
-}
-
-watch(typingDialog, (opened) => {
-  if (!opened) {
-    stopTypingSimulation();
-  }
+watch(previewEntry, (entry) => {
+  if (entry) previewNickname.value = entry.nickname;
 });
 
 watch(
   () => store.activeChannelId,
-  () => {
-    typingDialog.value = false;
-    stopTypingSimulation();
-  },
+  () => (previewUserId.value = null),
 );
-
-onBeforeUnmount(stopTypingSimulation);
 </script>
 
 <style scoped lang="scss">
@@ -353,6 +306,10 @@ onBeforeUnmount(stopTypingSimulation);
 .mentioned-message {
   background: #fff5d6;
   border-left: 4px solid #f2c037;
+}
+
+.typing-bar {
+  min-height: 18px;
 }
 
 .live-draft {

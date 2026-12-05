@@ -1,13 +1,13 @@
 import { defineStore, acceptHMRUpdate } from 'pinia';
 import { computed, ref } from 'vue';
 
-import * as api from '@/api';
 import type { User } from '@/api';
 
 import {
   loginBackend,
   registerBackend,
   logoutBackend,
+  getProfileBackend,
   type BackendUser,
   type RegisterData,
 } from '@/api/authApi';
@@ -28,24 +28,11 @@ export const useAuthStore = defineStore('auth', () => {
       id: backendUser.id,
       username: backendUser.nickname,
       email: backendUser.email,
+      status: backendUser.status ?? 'online',
     };
   }
 
-  // Docasne povodne funkcie prototypu
-  async function register(username: string, email: string, password: string) {
-    user.value = await api.register(username, email, password);
-  }
-
-  async function login(email: string, password: string) {
-    user.value = await api.login(email, password);
-  }
-
-  function logout() {
-    user.value = null;
-    token.value = null;
-  }
-
-  // Registracia cez skutocny AdonisJS backend
+  // UC1 - Registracia
   async function registerOnServer(data: RegisterData) {
     const result = await registerBackend(data);
 
@@ -53,7 +40,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = result.token;
   }
 
-  // Prihlasenie cez PostgreSQL
+  // UC1 - Prihlasenie
   async function loginOnServer(email: string, password: string) {
     const result = await loginBackend(email, password);
 
@@ -61,7 +48,13 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = result.token;
   }
 
-  // Odhlasenie zo servera a zneplatnenie tokenu
+  // Obnovenie relacie z ulozeneho tokenu
+  async function restore(savedToken: string) {
+    user.value = mapBackendUser(await getProfileBackend(savedToken));
+    token.value = savedToken;
+  }
+
+  // UC1 - Odhlasenie a zneplatnenie tokenu
   async function logoutFromServer() {
     if (token.value) {
       await logoutBackend(token.value);
@@ -75,11 +68,9 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     token,
     isLoggedIn,
-    register,
-    login,
-    logout,
     registerOnServer,
     loginOnServer,
+    restore,
     logoutFromServer,
   };
 });

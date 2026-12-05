@@ -114,10 +114,11 @@
           v-ripple
           :active="channel.id === messages.activeChannelId"
           active-class="bg-grey-8 text-white"
+          :class="{ 'text-orange text-weight-bold': channel.invited }"
           @click="selectChannel(channel.id)"
         >
           <q-item-section avatar>
-            <q-icon :name="channel.private ? 'lock' : 'tag'" size="20px" />
+            <q-icon :name="channel.isPrivate ? 'lock' : 'tag'" size="20px" />
           </q-item-section>
 
           <q-item-section>
@@ -126,7 +127,7 @@
             </q-item-label>
           </q-item-section>
 
-          <q-item-section v-if="isInvited(channel)" side>
+          <q-item-section v-if="channel.invited" side>
             <q-badge color="orange"> NEW </q-badge>
           </q-item-section>
 
@@ -197,11 +198,7 @@
       <q-list>
         <q-item v-for="member in messages.members" :key="member.id">
           <q-item-section avatar>
-            <q-icon
-              name="circle"
-              :color="statusColor(presence.getMemberStatus(member.id))"
-              size="10px"
-            />
+            <q-icon name="circle" :color="statusColor(member.status)" size="10px" />
           </q-item-section>
 
           <q-item-section>
@@ -210,7 +207,7 @@
             </q-item-label>
 
             <q-item-label caption>
-              {{ statusLabel(presence.getMemberStatus(member.id)) }}
+              {{ statusLabel(member.status) }}
               {{ member.isOwner ? ' · Channel owner' : '' }}
             </q-item-label>
           </q-item-section>
@@ -242,8 +239,8 @@
           <q-toggle v-model="mentionsOnly" label="Only notify me about @mentions" />
 
           <div class="text-caption text-grey-7">
-            Desktop notifications are sent only when the app is hidden and your status is Online.
-            DND silences notifications; Offline queues incoming demo messages.
+            Notifications are shown only when the app is not visible and your status is Online. DND
+            silences notifications; Offline stops delivering messages until you are back.
           </div>
 
           <div class="row items-center q-gutter-sm">
@@ -260,43 +257,6 @@
               {{ presence.permission }}
             </q-badge>
           </div>
-
-          <q-separator />
-
-          <div class="text-subtitle2">Test without a backend</div>
-
-          <div class="text-caption text-grey-7">
-            Choose a channel with another member, click a test button, then switch to another tab
-            within 6 seconds.
-          </div>
-
-          <div class="row q-gutter-sm">
-            <q-btn
-              color="primary"
-              outline
-              no-caps
-              label="Test normal message"
-              :disable="testScheduled"
-              @click="scheduleDemo(false)"
-            />
-
-            <q-btn
-              color="primary"
-              outline
-              no-caps
-              label="Test @mention"
-              :disable="testScheduled"
-              @click="scheduleDemo(true)"
-            />
-          </div>
-
-          <q-banner v-if="demoFeedback" dense rounded class="bg-blue-1 text-primary">
-            {{ demoFeedback }}
-          </q-banner>
-
-          <q-banner v-if="presence.pendingCount > 0" dense rounded class="bg-orange-1 text-dark">
-            {{ presence.pendingCount }} message(s) waiting until you go Online.
-          </q-banner>
 
           <q-separator />
 
@@ -427,16 +387,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import { useRouter } from 'vue-router';
 import { useQuasar } from 'quasar';
 
 import { useAuthStore } from '@/stores/auth';
 import { useMessagesStore } from '@/stores/messages';
-import { usePresenceStore, type UserStatus } from '@/stores/presence';
+import { usePresenceStore } from '@/stores/presence';
 
-import type { Channel } from '@/api';
+import type { Channel, UserStatus } from '@/api';
 
 const router = useRouter();
 const $q = useQuasar();
@@ -472,10 +432,6 @@ const statusLabel = (value: UserStatus) =>
   value === 'online' ? 'Online' : value === 'dnd' ? 'DND' : 'Offline';
 
 const notificationsDialog = ref(false);
-const demoFeedback = ref('');
-const testScheduled = ref(false);
-
-let demoTimer: ReturnType<typeof setTimeout> | null = null;
 
 const mentionsOnly = computed({
   get: () => presence.onlyMentions,
@@ -485,14 +441,9 @@ const mentionsOnly = computed({
 
 async function setStatus(value: UserStatus) {
   try {
-    const delivered = await presence.changeStatus(value);
-
-    demoFeedback.value =
-      delivered > 0
-        ? `Back online: ${delivered} queued message(s) loaded and channels refreshed.`
-        : `Status changed to ${statusLabel(value)}.`;
+    await presence.changeStatus(value);
   } catch (error) {
-    demoFeedback.value = (error as Error).message;
+    $q.notify({ type: 'negative', message: (error as Error).message });
   }
 }
 
@@ -504,63 +455,8 @@ function openNotifications() {
 }
 
 async function requestBrowserNotifications() {
-  try {
-    await presence.requestPermission();
-  } catch (error) {
-    demoFeedback.value = (error as Error).message;
-  }
+  await presence.requestPermission();
 }
-
-function scheduleDemo(mention: boolean) {
-  if (!auth.user || messages.activeChannelId === null) {
-    demoFeedback.value = 'Select a channel first.';
-    return;
-  }
-
-  const other = messages.members.find((member) => member.id !== auth.user?.id);
-
-  if (!other) {
-    demoFeedback.value = 'Invite another user to this channel to test incoming messages.';
-    return;
-  }
-
-  const receiverId = auth.user.id;
-  const nickname = auth.user.username;
-
-  const sample = {
-    channelId: messages.activeChannelId,
-    sender: other.username,
-    text: mention ? `@${nickname} Can you check this message?` : 'Hey, a new message just arrived!',
-  };
-
-  demoFeedback.value =
-    'Message scheduled in 6 seconds. Switch to another tab to test the notification.';
-
-  testScheduled.value = true;
-
-  demoTimer = setTimeout(() => {
-    demoTimer = null;
-    testScheduled.value = false;
-
-    if (auth.user?.id !== receiverId) {
-      return;
-    }
-
-    void (async () => {
-      try {
-        demoFeedback.value = await presence.receiveDemo(sample, $q.appVisible, nickname);
-      } catch (error) {
-        demoFeedback.value = (error as Error).message;
-      }
-    })();
-  }, 6000);
-}
-
-onBeforeUnmount(() => {
-  if (demoTimer !== null) {
-    clearTimeout(demoTimer);
-  }
-});
 
 // EXISTING LAYOUT LOGIC
 
@@ -607,19 +503,14 @@ const confirmText = computed(() => {
 });
 
 onMounted(async () => {
-  if (auth.user) {
-    presence.loadUser(auth.user.id);
+  presence.loadUser();
 
-    try {
-      await messages.loadChannels(auth.user.id);
-    } catch (error) {
-      actionMessage.value = (error as Error).message;
-    }
+  try {
+    await messages.start();
+  } catch (error) {
+    actionMessage.value = (error as Error).message;
   }
 });
-
-const isInvited = (channel: Channel) =>
-  !!auth.user && channel.invitedUserIds.includes(auth.user.id);
 
 async function selectChannel(id: number) {
   try {
@@ -631,7 +522,7 @@ async function selectChannel(id: number) {
 }
 
 async function handleCreateChannel() {
-  if (!auth.user || creatingChannel.value) {
+  if (creatingChannel.value) {
     return;
   }
 
@@ -643,7 +534,6 @@ async function handleCreateChannel() {
       newChannelName.value,
       newChannelDescription.value,
       newChannelPrivate.value,
-      auth.user.id,
     );
 
     createDialog.value = false;
@@ -658,12 +548,10 @@ async function handleCreateChannel() {
 }
 
 async function openExplore() {
-  if (!auth.user) return;
-
   exploreError.value = '';
 
   try {
-    publicChannels.value = await messages.getPublicChannels(auth.user.id);
+    publicChannels.value = await messages.getPublicChannels();
 
     exploreDialog.value = true;
   } catch (error) {
@@ -672,7 +560,7 @@ async function openExplore() {
 }
 
 async function joinPublic(name: string) {
-  if (!auth.user || joining.value) {
+  if (joining.value) {
     return;
   }
 
@@ -680,7 +568,7 @@ async function joinPublic(name: string) {
   exploreError.value = '';
 
   try {
-    actionMessage.value = await messages.runCommand(`/join ${name}`, auth.user.id);
+    actionMessage.value = await messages.runCommand(`/join ${name}`);
 
     exploreDialog.value = false;
   } catch (error) {
@@ -700,7 +588,7 @@ function askChannelAction(channel: Channel, command: '/cancel' | '/quit') {
 }
 
 async function confirmChannelAction() {
-  if (!auth.user || !pendingAction.value || processingAction.value) {
+  if (!pendingAction.value || processingAction.value) {
     return;
   }
 
@@ -709,7 +597,7 @@ async function confirmChannelAction() {
   try {
     await messages.selectChannel(pendingAction.value.channelId);
 
-    actionMessage.value = await messages.runCommand(pendingAction.value.command, auth.user.id);
+    actionMessage.value = await messages.runCommand(pendingAction.value.command);
 
     confirmDialog.value = false;
   } catch (error) {
@@ -728,11 +616,6 @@ async function logout() {
     await auth.logoutFromServer();
 
     // Vycisti lokalny stav aplikacie
-    if (demoTimer !== null) {
-      clearTimeout(demoTimer);
-      demoTimer = null;
-    }
-
     presence.clearSession();
     messages.reset();
 

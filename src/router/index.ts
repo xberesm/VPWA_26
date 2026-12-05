@@ -11,54 +11,6 @@ import { useAuthStore } from '@/stores/auth';
 
 const TOKEN_KEY = 'vpwa_auth_token';
 
-interface ProfileData {
-  id: number;
-  nickname: string;
-  email: string;
-}
-
-// Overenie ulozeneho tokenu na backende
-async function getUserFromToken(token: string): Promise<ProfileData> {
-  const response = await fetch('http://localhost:3333/api/v1/account/profile', {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error('Session is no longer valid.');
-  }
-
-  const result: unknown = await response.json();
-
-  // AdonisJS moze vratit pouzivatela
-  // priamo alebo v objekte data.
-  const payload = result as {
-    data?: ProfileData;
-    id?: number;
-    nickname?: string;
-    email?: string;
-  };
-
-  const profile = payload.data ?? payload;
-
-  if (
-    typeof profile.id !== 'number' ||
-    typeof profile.nickname !== 'string' ||
-    typeof profile.email !== 'string'
-  ) {
-    throw new Error('Invalid profile response.');
-  }
-
-  return {
-    id: profile.id,
-    nickname: profile.nickname,
-    email: profile.email,
-  };
-}
-
 export default defineRouter(() => {
   const createHistory = import.meta.env.QUASAR_SERVER
     ? createMemoryHistory
@@ -91,14 +43,7 @@ export default defineRouter(() => {
       if (savedToken && !auth.isLoggedIn) {
         try {
           // Backend musi potvrdit platnost tokenu
-          const profile = await getUserFromToken(savedToken);
-
-          auth.token = savedToken;
-          auth.user = {
-            id: profile.id,
-            username: profile.nickname,
-            email: profile.email,
-          };
+          await auth.restore(savedToken);
         } catch {
           auth.token = null;
           auth.user = null;

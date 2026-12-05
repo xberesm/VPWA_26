@@ -1,6 +1,7 @@
 import type { ApplicationService } from '@adonisjs/core/types'
 import db from '@adonisjs/lucid/services/db'
 import logger from '@adonisjs/core/services/logger'
+import ws from '#services/ws'
 
 export default class ChannelCleanupProvider {
   private timer: ReturnType<typeof setInterval> | null = null
@@ -36,6 +37,8 @@ export default class ChannelCleanupProvider {
       }
 
       const names = deletedChannels.map((channel) => channel.name).join(', ')
+
+      ws.broadcast('channels:changed')
 
       logger.info(`Channel cleanup: Deleted ${deletedChannels.length} channel(s): ${names}`)
     } catch (error) {

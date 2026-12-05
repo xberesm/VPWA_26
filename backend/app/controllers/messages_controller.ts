@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import { createMessageValidator } from '#validators/message'
+import ws from '#services/ws'
 
 export default class MessagesController {
   // UC3 - Nacitanie sprav z kanala
@@ -185,6 +186,7 @@ export default class MessagesController {
 
       return {
         status: 'created' as const,
+        channelName: channel.name as string,
         message: {
           id: created.id,
           channelId,
@@ -207,6 +209,12 @@ export default class MessagesController {
         message: 'You are not a member of this channel.',
       })
     }
+
+    // UC3 + UC8 - doručenie novej spravy clenom kanala v realnom case
+    await ws.toChannel(channelId, 'message:new', {
+      channelName: result.channelName,
+      message: result.message,
+    })
 
     return response.created({
       data: result.message,
