@@ -5,7 +5,7 @@ author: [Lukáš Voroš, Matúš Bereš]
 date: '2026-12-05'
 toc-title: Obsah
 titlepage: false
-fontsize: 11
+fontsize: 10
 header-includes:
   - \AddToHook{begindocument/end}{\renewcommand{\figurename}{Obrázok}\renewcommand{\tablename}{Tabuľka}}
   - \setlength{\parskip}{0pt}
@@ -66,8 +66,8 @@ Aplikácia má tri vrstvy:
 
 **Rozdelenie komunikácie:**
 
-- **REST (HTTP)** slúži na všetky zmeny dát a ich načítanie: login, správy, príkazy, história.
-- **WebSocket (socket.io)** server používa iba na **push** udalostí klientom.
+- REST (HTTP) slúži na všetky zmeny dát a ich načítanie: login, správy, príkazy, história.
+- WebSocket (socket.io) server používa iba na push udalostí klientom.
 - Klient cez socket posiela iba dočasné, často sa meniace údaje: rozpísaný text (UC11) a zmenu stavu (UC9).
 
 ## Komponentový diagram
@@ -86,7 +86,7 @@ Každý pripojený socket je v miestnosti `user:{id}`. Server posiela udalosť j
 | `channels:changed` – server → dotknutý používateľ | invite, revoke, kick, ban, /cancel, /quit, zánik kanála | znovu načíta zoznam kanálov                                       |
 | `members:changed` – server → členovia kanála      | /join, /cancel, invite, revoke, kick                    | znovu načíta zoznam členov                                        |
 | `user:status` – server → všetci                   | zmena stavu, pripojenie, odpojenie                      | aktualizuje stav člena                                            |
-| `typing` – klient ↔ server                        | zmena rozpísaného textu (prázdny text = prestal písať)  | zobrazí „X is typing“ a live náhľad                               |
+| `typing` – klient ↔ server                        | zmena rozpísaného textu (prázdny text = prestal písať)  | zobrazí X is typing a live náhľad                               |
 | `status` (s ack) – klient → server                | výber stavu v UI                                        | uloží stav do DB a rozošle `user:status`                          |
 
 ## Sekvenčný diagram – odoslanie správy (UC3, UC6, UC8)
@@ -109,7 +109,7 @@ Zdroj diagramu (Mermaid): [docs/diagrams/sekvencia-typing.mmd](docs/diagrams/sek
 
 Zdroj diagramu (Mermaid): [docs/diagrams/datovy-model.mmd](docs/diagrams/datovy-model.mmd)
 
-**Integritné obmedzenia a indexy:**
+Integritné obmedzenia a indexy:
 
 - Všetky cudzie kľúče majú `ON DELETE CASCADE`, okrem `messages.author_id` (`RESTRICT`).
 - `UNIQUE (channel_id, user_id)` v `channel_members` aj `channel_bans` – jedno členstvo a najviac jeden ban na kanál.
@@ -126,16 +126,16 @@ Logický model z 2. fázy ([uml/Logicky_Diagram.jpg](uml/Logicky_Diagram.jpg)) m
 
 | Zmena                                                           | Zdôvodnenie                                                                                                                                                                                                 |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Member → `channel_members`** + `invited`, `joined_at`         | Kanál z pozvánky má byť zvýraznený a topovaný (UC2). Príznak `invited` je per používateľ, takže patrí k členstvu, nie ku kanálu. Otvorením kanála sa zruší.                                                 |
-| **Kick → `channel_kick_votes`** (target + voter)                | Pravidlo „3 rôzni členovia“ vyžaduje evidovať, kto hlasoval. Unikátny kľúč z troch stĺpcov bráni opakovanému hlasu na úrovni DB.                                                                            |
-| **Banned → `channel_bans`** + `banned_by_user_id`               | Ukladá, kto ban udelil (správca alebo posledný hlas), a umožňuje správcovi ban zrušiť cez `/invite`.                                                                                                        |
-| **„Je označený“ (M:N) → `message_mentions`**                    | Fyzická realizácia väzby M:N. `@nickname` sa rozpozná raz na serveri. Klient potom zvýraznenie (UC6) aj filter notifikácií (UC8) robí podľa `mentionedUserIds` bez parsovania textu.                        |
-| **Nová tabuľka `auth_access_tokens`**                           | Technická tabuľka pre autentifikáciu tokenmi (AdonisJS access tokens). Odhlásenie token zmaže (UC1). Ten istý token overuje aj WebSocket.                                                                   |
-| **Nový stĺpec `users.status`** (3. fáza)                        | Zvolený stav (online/DND/offline) sa musí zachovať medzi reláciami (UC9). Či je používateľ naozaj pripojený, sa neukladá: drží sa v pamäti servera a odpojený používateľ sa ostatným zobrazuje ako offline. |
-| **Nový stĺpec `channels.last_activity_at`**                     | Automatické mazanie kanálov neaktívnych viac ako 30 dní (UC2). Aktualizuje sa pri každej správe.                                                                                                            |
-| **`channels.is_private`, `description`**                        | Typ kanála (UC2, UC4) a popis zobrazený v UI.                                                                                                                                                               |
-| **`users.first_name`, `last_name`, `nickname`** (+ `full_name`) | Údaje požadované zadaním (UC1). `full_name` je pozostatok zo šablóny AdonisJS; ukladá sa „meno priezvisko“ a používa sa pre iniciály.                                                                       |
-| `messages.author_id` **ON DELETE RESTRICT**                     | História správ nesmie zmiznúť zmazaním autora.                                                                                                                                                              |
+| Member → `channel_members` + `invited`, `joined_at`         | Kanál z pozvánky má byť zvýraznený a topovaný (UC2). Príznak `invited` je per používateľ, takže patrí k členstvu, nie ku kanálu. Otvorením kanála sa zruší.                                                 |
+| Kick → `channel_kick_votes` (target + voter)                | Pravidlo „3 rôzni členovia“ vyžaduje evidovať, kto hlasoval. Unikátny kľúč z troch stĺpcov bráni opakovanému hlasu na úrovni DB.                                                                            |
+| Banned → `channel_bans` + `banned_by_user_id`               | Ukladá, kto ban udelil (správca alebo posledný hlas), a umožňuje správcovi ban zrušiť cez `/invite`.                                                                                                        |
+| „Je označený“ (M:N) → `message_mentions`**                    | Fyzická realizácia väzby M:N. `@nickname` sa rozpozná raz na serveri. Klient potom zvýraznenie (UC6) aj filter notifikácií (UC8) robí podľa `mentionedUserIds` bez parsovania textu.                        |
+| Nová tabuľka `auth_access_tokens`**                           | Technická tabuľka pre autentifikáciu tokenmi (AdonisJS access tokens). Odhlásenie token zmaže (UC1). Ten istý token overuje aj WebSocket.                                                                   |
+| Nový stĺpec `users.status` (3. fáza)                        | Zvolený stav (online/DND/offline) sa musí zachovať medzi reláciami (UC9). Či je používateľ naozaj pripojený, sa neukladá: drží sa v pamäti servera a odpojený používateľ sa ostatným zobrazuje ako offline. |
+| Nový stĺpec `channels.last_activity_at`                     | Automatické mazanie kanálov neaktívnych viac ako 30 dní (UC2). Aktualizuje sa pri každej správe.                                                                                                            |
+| `channels.is_private`, `description`                       | Typ kanála (UC2, UC4) a popis zobrazený v UI.                                                                                                                                                               |
+| `users.first_name`, `last_name`, `nickname` (+ `full_name`) | Údaje požadované zadaním (UC1). `full_name` je pozostatok zo šablóny AdonisJS; ukladá sa „meno priezvisko“ a používa sa pre iniciály.                                                                       |
+| `messages.author_id` ON DELETE RESTRICT                     | História správ nesmie zmiznúť zmazaním autora.                                                                                                                                                              |
 
 Rozpísané správy (UC11) a aktuálne pripojenie sa zámerne **neukladajú do DB**. Menia sa pri každom stlačení klávesy a po odpojení strácajú zmysel.
 
@@ -157,14 +157,14 @@ Rozpísané správy (UC11) a aktuálne pripojenie sa zámerne **neukladajú do D
 
 ## Ďalšie rozhodnutia
 
-- **Autentifikácia Bearer tokenom namiesto session cookie.** SPA (port 9000) a API (port 3333) bežia na rôznych originoch. Token sa jednoducho posiela v hlavičke aj pri socket handshake. Ukladá sa do `sessionStorage`, takže v dvoch kartách môžu byť prihlásení dvaja rôzni používatelia, čo je praktické pri testovaní.
-- **Zmeny iba cez REST, socket len na push.** Validácia a pravidlá kanálov sú na jednom mieste (controllery). Klient po udalosti `channels:changed` alebo `members:changed` dáta znovu načíta cez REST, takže sa nemôže rozísť so stavom DB.
-- **Miestnosť na používateľa (`user:{id}`), nie na kanál.** Server pri každej udalosti vie odfiltrovať používateľov v stave offline (UC9). Pri invite, kick alebo odchode netreba synchronizovať členstvo v socket miestnostiach. Cenou je jeden dotaz na členov kanála pri každej udalosti.
-- **Stav pripojenia v pamäti servera** (`Map` v `services/ws.ts`). Pri viacerých inštanciách backendu by bol potrebný socket.io Redis adapter; pre rozsah projektu stačí jedna inštancia.
-- **Keyset stránkovanie histórie** (`?beforeId=&limit=20`) namiesto `OFFSET`. Je stabilné aj pri pribúdajúcich správach a využíva index `(channel_id, id)`. Jeden záznam navyše (`limit + 1`) určí `hasMore` bez `COUNT`.
-- **Transakcie so zámkom kanála** (`forUpdate`) pri správach, `/join`, `/kick`, `/invite`, `/cancel` a `/quit`. Zabraňujú súbehom, napríklad dvom súčasným hlasom pri `/kick`.
-- **Mazanie neaktívnych kanálov** rieši provider na serveri (každú hodinu, `COALESCE(last_activity_at, created_at) <= NOW() - 30 days`). Členstvá a správy sa zmažú cez `ON DELETE CASCADE` a meno kanála je hneď voľné.
-- **Notifikácie** používajú Web Notification API. Rozhoduje o nich klient: musí poznať viditeľnosť okna (AppVisibility) a lokálne nastavenie „iba označenia“, ktoré je v `localStorage`.
+- Autentifikácia Bearer tokenom namiesto session cookie. SPA (port 9000) a API (port 3333) bežia na rôznych originoch. Token sa jednoducho posiela v hlavičke aj pri socket handshake. Ukladá sa do `sessionStorage`, takže v dvoch kartách môžu byť prihlásení dvaja rôzni používatelia, čo je praktické pri testovaní.
+- Zmeny iba cez REST, socket len na push. Validácia a pravidlá kanálov sú na jednom mieste (controllery). Klient po udalosti `channels:changed` alebo `members:changed` dáta znovu načíta cez REST, takže sa nemôže rozísť so stavom DB.
+- Miestnosť na používateľa (`user:{id}`), nie na kanál. Server pri každej udalosti vie odfiltrovať používateľov v stave offline (UC9). Pri invite, kick alebo odchode netreba synchronizovať členstvo v socket miestnostiach. Cenou je jeden dotaz na členov kanála pri každej udalosti.
+- Stav pripojenia v pamäti servera (`Map` v `services/ws.ts`). Pri viacerých inštanciách backendu by bol potrebný socket.io Redis adapter; pre rozsah projektu stačí jedna inštancia.
+- Keyset stránkovanie histórie (`?beforeId=&limit=20`) namiesto `OFFSET`. Je stabilné aj pri pribúdajúcich správach a využíva index `(channel_id, id)`. Jeden záznam navyše (`limit + 1`) určí `hasMore` bez `COUNT`.
+- Transakcie so zámkom kanála (`forUpdate`) pri správach, `/join`, `/kick`, `/invite`, `/cancel` a `/quit`. Zabraňujú súbehom, napríklad dvom súčasným hlasom pri `/kick`.
+- Mazanie neaktívnych kanálov rieši provider na serveri (každú hodinu, `COALESCE(last_activity_at, created_at) <= NOW() - 30 days`). Členstvá a správy sa zmažú cez `ON DELETE CASCADE` a meno kanála je hneď voľné.
+- Notifikácie používajú Web Notification API. Rozhoduje o nich klient: musí poznať viditeľnosť okna (AppVisibility) a lokálne nastavenie „iba označenia“, ktoré je v `localStorage`.
 
 # Snímky obrazovky
 
@@ -212,7 +212,7 @@ Nastavenia, iba @mentions a notifikácie prijaté, keď aplikácia nebola vidite
 ## UC2 – Zoznam kanálov
 
 - `GET /channels` ([channels_controller.ts](backend/app/controllers/channels_controller.ts) `index`) vráti kanály používateľa zoradené `invited DESC, name`, takže pozvánky sú navrchu.
-- [MainLayout.vue](src/layouts/MainLayout.vue) ich vykreslí. Pozvaný kanál má štítok **NEW** a oranžové zvýraznenie. Otvorením (`POST /channels/:id/open`) sa `invited` zruší.
+- [MainLayout.vue](src/layouts/MainLayout.vue) ich vykreslí. Pozvaný kanál má štítok NEW a oranžové zvýraznenie. Otvorením (`POST /channels/:id/open`) sa `invited` zruší.
 - Vytvorenie kanála (dialóg), opustenie a zrušenie (menu ⋮) volajú tie isté funkcie ako príkazy `/cancel` a `/quit`.
 - Pri invite, kick, revoke a zrušení kanála dostane dotknutý používateľ `channels:changed` a zoznam sa mu okamžite obnoví, takže kanál pribudne alebo zmizne.
 - Zánik po 30 dňoch: [channel_cleanup_provider.ts](backend/providers/channel_cleanup_provider.ts).
@@ -253,8 +253,8 @@ Backend v `MessagesController.store` nájde v texte `@nickname`, ponechá iba č
 Pri `message:new` volá [stores/messages.ts](src/stores/messages.ts) funkciu `presence.notify` v [stores/presence.ts](src/stores/presence.ts). Notifikácia (`new Notification("autor · #kanál", {body: prvých 100 znakov})`) sa vytvorí iba ak platí všetko z tohto:
 
 1. správa nie je od samotného používateľa,
-2. stav je **online** (pri DND nie),
-3. aplikácia **nie je visible** (`AppVisibility.appVisible` z Quasaru),
+2. stav je online (pri DND nie),
+3. aplikácia nie je visible (`AppVisibility.appVisible` z Quasaru),
 4. je vypnuté „Only notify me about @mentions“, alebo je používateľ v `mentionedUserIds`.
 
 Povolenie prehliadača, nastavenie „iba @mentions“ (`localStorage`) a história prijatých notifikácií sú v dialógu so zvončekom v [MainLayout.vue](src/layouts/MainLayout.vue).
@@ -263,8 +263,8 @@ Povolenie prehliadača, nastavenie „iba @mentions“ (`localStorage`) a histó
 
 - Výber v hlavičke volá `presence.changeStatus`. Ten cez socket pošle `status` s ack a server stav uloží do `users.status` ([services/ws.ts](backend/app/services/ws.ts)).
 - Server drží v pamäti stav pripojených používateľov. Pri zmene, pripojení aj odpojení rozošle `user:status`. Zoznam členov (`GET /channels/:id/members`) vracia aktuálny stav (`ws.statusOf`) a v pravom paneli sa zobrazí farebnou bodkou.
-- **DND:** správy chodia, notifikácie nie (bod 2 v UC8).
-- **Offline:** `ws.toUsers` takému používateľovi nič nepošle a UI zablokuje odosielanie. Po prepnutí späť `changeStatus` zavolá `messages.loadChannels()`, ktorá znovu načíta kanály, členov aj najnovšie správy.
+- DND: správy chodia, notifikácie nie (bod 2 v UC8).
+- Offline: `ws.toUsers` takému používateľovi nič nepošle a UI zablokuje odosielanie. Po prepnutí späť `changeStatus` zavolá `messages.loadChannels()`, ktorá znovu načíta kanály, členov aj najnovšie správy.
 
 ## UC10 – `/list`
 
