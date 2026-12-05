@@ -1,4 +1,4 @@
-export const SERVER_URL = 'http://localhost:3333';
+export const SERVER_URL = import.meta.env.QCLI_SERVER_URL || 'http://localhost:3333';
 const API_URL = `${SERVER_URL}/api/v1`;
 
 export type UserStatus = 'online' | 'dnd' | 'offline';
