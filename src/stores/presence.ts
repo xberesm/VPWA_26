@@ -1,334 +1,132 @@
-
 import { defineStore, acceptHMRUpdate } from 'pinia';
-import { computed, ref } from 'vue';
+import { ref } from 'vue';
+import { AppVisibility } from 'quasar';
+
+import type { Message, UserStatus } from '@/api';
+import { getSocket } from '@/api/socket';
+import { useAuthStore } from '@/stores/auth';
 import { useMessagesStore } from '@/stores/messages';
 
-export type UserStatus = 'online' | 'dnd' | 'offline';
-
-type IncomingMessage = {
-  channelId: number;
+type NotificationEntry = {
+  id: number;
   sender: string;
+  channelName: string;
   text: string;
 };
 
-type NotificationEntry = IncomingMessage & {
-  id: number;
-  channelName: string;
-  createdAt: string;
-};
+const mentionsKey = (userId: number) => `vpwa-only-mentions-${userId}`;
 
-type StoredSettings = {
-  status: UserStatus;
-  onlyMentions: boolean;
-};
+export const usePresenceStore = defineStore('presence', () => {
+  const auth = useAuthStore();
 
-const storageKey = (userId: number) =>
-  `vpwa-presence-${userId}`;
+  const status = ref<UserStatus>('online');
+  const onlyMentions = ref(false);
+  const notificationHistory = ref<NotificationEntry[]>([]);
+  const unread = ref(0);
+  const permission = ref<NotificationPermission | 'unsupported'>('unsupported');
 
-const isStatus = (value: unknown): value is UserStatus =>
-  value === 'online' ||
-  value === 'dnd' ||
-  value === 'offline';
+  function refreshPermission() {
+    permission.value =
+      typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+  }
 
-function readSettings(userId: number): StoredSettings {
-  try {
-    const raw = localStorage.getItem(
-      storageKey(userId),
-    );
+  // Nastavenia prihlaseneho pouzivatela
+  function loadUser() {
+    if (!auth.user) return;
 
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
+    status.value = auth.user.status;
+    onlyMentions.value = localStorage.getItem(mentionsKey(auth.user.id)) === 'true';
+    notificationHistory.value = [];
+    unread.value = 0;
+    refreshPermission();
+  }
 
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        'status' in parsed &&
-        'onlyMentions' in parsed
-      ) {
-        const value = parsed as Partial<StoredSettings>;
+  function setOnlyMentions(value: boolean) {
+    onlyMentions.value = value;
 
-        if (
-          isStatus(value.status) &&
-          typeof value.onlyMentions === 'boolean'
-        ) {
-          return {
-            status: value.status,
-            onlyMentions: value.onlyMentions,
-          };
-        }
-      }
+    if (auth.user) localStorage.setItem(mentionsKey(auth.user.id), String(value));
+  }
+
+  async function requestPermission() {
+    if (typeof Notification !== 'undefined') {
+      permission.value = await Notification.requestPermission();
     }
-  } catch {
-    // Storage unavailable. Use defaults.
+  }
+
+  function markRead() {
+    unread.value = 0;
+  }
+
+  // UC8 - notifikacia o novej sprave
+  function notify(channelName: string, message: Message) {
+    const me = auth.user;
+
+    if (!me || message.author === me.username) return;
+
+    // Iba ak aplikacia nie je viditelna a pouzivatel nema DND
+    if (status.value !== 'online' || AppVisibility.appVisible) return;
+
+    if (onlyMentions.value && !message.mentionedUserIds.includes(me.id)) return;
+
+    notificationHistory.value = [
+      { id: message.id, sender: message.author, channelName, text: message.text },
+      ...notificationHistory.value,
+    ].slice(0, 20);
+    unread.value += 1;
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification(`${message.author} · #${channelName}`, {
+        body: message.text.slice(0, 100),
+      });
+    }
+  }
+
+  // UC9 - zmena stavu, po navrate do online sa kanaly aktualizuju
+  async function changeStatus(nextStatus: UserStatus) {
+    const socket = getSocket();
+
+    if (!socket?.connected) {
+      throw new Error('Not connected to the server.');
+    }
+
+    const ok = await socket.timeout(5000).emitWithAck('status', nextStatus);
+
+    if (!ok) {
+      throw new Error('Status could not be changed.');
+    }
+
+    const wasOffline = status.value === 'offline';
+    status.value = nextStatus;
+    if (auth.user) auth.user.status = nextStatus;
+
+    if (wasOffline && nextStatus !== 'offline') {
+      await useMessagesStore().loadChannels();
+    }
+  }
+
+  function clearSession() {
+    status.value = 'online';
+    onlyMentions.value = false;
+    notificationHistory.value = [];
+    unread.value = 0;
   }
 
   return {
-    status: 'online',
-    onlyMentions: false,
+    status,
+    onlyMentions,
+    notificationHistory,
+    unread,
+    permission,
+    loadUser,
+    setOnlyMentions,
+    requestPermission,
+    markRead,
+    notify,
+    changeStatus,
+    clearSession,
   };
-}
-
-function containsMention(
-  message: string,
-  nickname: string,
-): boolean {
-  const escaped = nickname.replace(
-    /[.*+?^${}()|[\]\\]/g,
-    '\\$&',
-  );
-
-  return new RegExp(
-    `@${escaped}(?![\\w-])`,
-    'i',
-  ).test(message);
-}
-
-export const usePresenceStore = defineStore(
-  'presence',
-  () => {
-    const activeUserId = ref<number | null>(null);
-
-    const status = ref<UserStatus>('online');
-
-    const onlyMentions = ref(false);
-
-    const pending = ref<IncomingMessage[]>([]);
-
-    const notificationHistory =
-      ref<NotificationEntry[]>([]);
-
-    const unread = ref(0);
-
-    const permission = ref<
-      'granted' | 'denied' | 'default' | 'unsupported'
-    >('unsupported');
-
-    const pendingCount = computed(
-      () => pending.value.length,
-    );
-
-    function refreshPermission() {
-      permission.value =
-        typeof Notification === 'undefined'
-          ? 'unsupported'
-          : Notification.permission;
-    }
-
-    function saveSettings() {
-      if (activeUserId.value === null) return;
-
-      try {
-        localStorage.setItem(
-          storageKey(activeUserId.value),
-          JSON.stringify({
-            status: status.value,
-            onlyMentions: onlyMentions.value,
-          }),
-        );
-      } catch {
-        // Local storage is optional for the prototype.
-      }
-    }
-
-    function loadUser(userId: number) {
-      if (activeUserId.value === userId) return;
-
-      activeUserId.value = userId;
-
-      const settings = readSettings(userId);
-
-      status.value = settings.status;
-      onlyMentions.value = settings.onlyMentions;
-
-      pending.value = [];
-      notificationHistory.value = [];
-      unread.value = 0;
-
-      refreshPermission();
-    }
-
-    function getMemberStatus(
-      userId: number,
-    ): UserStatus {
-      if (userId === activeUserId.value) {
-        return status.value;
-      }
-
-      return readSettings(userId).status;
-    }
-
-    function setOnlyMentions(value: boolean) {
-      onlyMentions.value = value;
-      saveSettings();
-    }
-
-    async function requestPermission() {
-      if (typeof Notification === 'undefined') {
-        permission.value = 'unsupported';
-        return;
-      }
-
-      permission.value =
-        await Notification.requestPermission();
-    }
-
-    function markRead() {
-      unread.value = 0;
-    }
-
-    // Simulates an incoming message.
-    async function receiveDemo(
-      message: IncomingMessage,
-      appVisible: boolean,
-      nickname: string,
-    ): Promise<string> {
-      if (status.value === 'offline') {
-        pending.value.push(message);
-
-        return 'Offline: message queued. It will appear when you switch to Online.';
-      }
-
-      const messages = useMessagesStore();
-
-      await messages.send(
-        message.channelId,
-        message.sender,
-        message.text,
-      );
-
-      // DND receives messages but disables notifications.
-      if (status.value === 'dnd') {
-        return 'DND: message received without notification.';
-      }
-
-      // Visible application -> no notification.
-      if (appVisible) {
-        return 'Message received. No notification because the app is visible.';
-      }
-
-      if (
-        onlyMentions.value &&
-        !containsMention(message.text, nickname)
-      ) {
-        return 'Message received. Notification skipped (mentions only).';
-      }
-
-      const channelName =
-        messages.channels.find(
-          (channel) =>
-            channel.id === message.channelId,
-        )?.name ?? 'channel';
-
-      const entry: NotificationEntry = {
-        ...message,
-        channelName,
-        id: Date.now(),
-        createdAt: new Date().toISOString(),
-      };
-
-      notificationHistory.value.unshift(entry);
-
-      notificationHistory.value =
-        notificationHistory.value.slice(0, 20);
-
-      unread.value += 1;
-
-      // Browser notification.
-      if (
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        new Notification(
-          `${message.sender} · #${channelName}`,
-          {
-            body: message.text.slice(0, 100),
-          },
-        );
-      }
-
-      return 'Notification generated while the app was hidden.';
-    }
-
-    async function changeStatus(
-      nextStatus: UserStatus,
-    ): Promise<number> {
-      status.value = nextStatus;
-
-      saveSettings();
-
-      if (nextStatus !== 'online') {
-        return 0;
-      }
-
-      // Release incoming messages queued while Offline.
-      const messages = useMessagesStore();
-
-      const queued = [...pending.value];
-      pending.value = [];
-
-      let delivered = 0;
-
-      for (const message of queued) {
-        try {
-          await messages.send(
-            message.channelId,
-            message.sender,
-            message.text,
-          );
-
-          delivered += 1;
-        } catch {
-          // Channel may have been removed.
-        }
-      }
-
-      // Refresh channels after coming Online.
-      if (activeUserId.value !== null) {
-        await messages.loadChannels(
-          activeUserId.value,
-        );
-      }
-
-      return delivered;
-    }
-
-    function clearSession() {
-      activeUserId.value = null;
-
-      status.value = 'online';
-      onlyMentions.value = false;
-
-      pending.value = [];
-      notificationHistory.value = [];
-
-      unread.value = 0;
-    }
-
-    return {
-      status,
-      onlyMentions,
-      pendingCount,
-      notificationHistory,
-      unread,
-      permission,
-
-      loadUser,
-      getMemberStatus,
-      setOnlyMentions,
-      requestPermission,
-      markRead,
-      receiveDemo,
-      changeStatus,
-      clearSession,
-    };
-  },
-);
+});
 
 if (import.meta.hot) {
-  import.meta.hot.accept(
-    acceptHMRUpdate(
-      usePresenceStore,
-      import.meta.hot,
-    ),
-  );
+  import.meta.hot.accept(acceptHMRUpdate(usePresenceStore, import.meta.hot));
 }
