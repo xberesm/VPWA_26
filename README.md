@@ -31,7 +31,7 @@ TZ=UTC
 PORT=3333
 HOST=localhost
 LOG_LEVEL=info
-APP_KEY=<lubovolny nahodny retazec, min. 32 znakov>
+APP_KEY=
 APP_URL=http://localhost:3333
 NODE_ENV=development
 SESSION_DRIVER=cookie
@@ -40,6 +40,12 @@ DB_PORT=5432
 DB_USER=postgres         # defaul value / change if needed
 DB_PASSWORD=postgres     # defaul value / change if needed
 DB_DATABASE=vpwa_chat    # defaul value / change if needed
+```
+
+Vygenerovanie `APP_KEY` (zapíše ho priamo do `backend/.env`):
+
+```bash
+node ace generate:key
 ```
 
 Vytvorenie tabuliek.
