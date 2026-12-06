@@ -1,7 +1,7 @@
 # VPWAchat (vpwa-26-voros-beres)
 
 Webová chatovacia aplikácia – Quasar (Vue 3) frontend, AdonisJS + socket.io backend, PostgreSQL.
-Podrobný popis je v [DOC.md](DOC.md), pdf verzia poslaná v odovdaní UIS.
+Podrobný popis je v [DOC.md](DOC.md), pdf verzia poslaná v odovzdaní UIS. Diagramy a obrázky dostupné v pdf verzii.
 
 ## Setup
 
